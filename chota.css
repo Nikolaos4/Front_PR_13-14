@@ -982,6 +982,12 @@ details.dropdown > :last-child {
 .is-hidden {
   display: none !important;
 }
+
+.delete-note:hover {
+    transform: scale(1.2);
+    color: darkred;
+}
+
 @media screen and (max-width: 599px) {
   .hide-xs {
     display: none !important;
