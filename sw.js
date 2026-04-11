@@ -39,10 +39,8 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
     const url = new URL(event.request.url);
 
-    // Пропускаем запросы к другим источникам (например, CDN)
     if (url.origin !== location.origin) return;
 
-    // Стратегия Network First для динамического контента из папки /content/
     if (url.pathname.startsWith('/content/')) {
         event.respondWith(
             fetch(event.request)
@@ -61,24 +59,57 @@ self.addEventListener('fetch', event => {
         return;
     }
 
-    // Для всех остальных запросов (статики) – Cache First
     event.respondWith(
         caches.match(event.request)
             .then(cached => cached || fetch(event.request))
     );
 });
 
+
 self.addEventListener('push', (event) => {
-    let data = { title: 'Новое уведомление', body: '' };
+    let data = { title: 'Новое уведомление', body: '', reminderId: null };
     if (event.data) {
         data = event.data.json();
     }
     const options = {
         body: data.body,
         icon: '/icons/favicon-128x128.png',
-        badge: '/icons/favicon-48x48.png'
+        badge: '/icons/favicon-48x48.png',
+        data: { reminderId: data.reminderId }   // передаём ID в уведомление
     };
+    // Добавляем кнопку "Отложить" только если это напоминание
+    if (data.reminderId) {
+        options.actions = [
+            { action: 'snooze', title: 'Отложить на 5 минут' }
+        ];
+    }
     event.waitUntil(
         self.registration.showNotification(data.title, options)
-    ); 
+    );
+});
+
+
+self.addEventListener('notificationclick', (event) => {
+    const notification = event.notification;
+    const action = event.action;
+    
+    if (action === 'snooze') {
+        const reminderId = notification.data.reminderId;
+        console.log('SW: откладываем напоминание', reminderId);
+        // Отправляем запрос на сервер API (порт 3001)
+        event.waitUntil(
+            fetch(`http://localhost:3001/snooze?reminderId=${reminderId}`, { method: 'POST' })
+                .then(response => {
+                    if (response.ok) {
+                        console.log('SW: успешно отложено');
+                    } else {
+                        console.error('SW: ошибка сервера', response.status);
+                    }
+                    notification.close();
+                })
+                .catch(err => console.error('SW: Snooze failed:', err))
+        );
+    } else {
+        notification.close();
+    }
 });

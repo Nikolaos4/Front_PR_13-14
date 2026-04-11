@@ -1,10 +1,9 @@
-// ========== Элементы DOM ==========
 const contentDiv = document.getElementById('app-content');
 const homeBtn = document.getElementById('home-btn');
 const aboutBtn = document.getElementById('about-btn');
 const socket = io('http://localhost:3001');
 
-// ========== Навигация (App Shell) ==========
+// Навигация (App Shell) 
 function setActiveButton(activeId) {
     [homeBtn, aboutBtn].forEach(btn => btn.classList.remove('active'));
     document.getElementById(activeId).classList.add('active');
@@ -37,45 +36,59 @@ aboutBtn.addEventListener('click', () => {
 
 loadContent('home');
 
-// ========== Работа с заметками (с поддержкой id) ==========
+// Работа с заметками
 function loadNotes() {
     let notes = JSON.parse(localStorage.getItem('notes') || '[]');
+    
+    // Конвертация старых строковых заметок в объекты (если нужно)
     if (notes.length > 0 && typeof notes[0] === 'string') {
         notes = notes.map((text, index) => ({
-            id: Date.now() + index,   // генерируем уникальный id
-            text: text
+            id: Date.now() + index,
+            text: text,
+            reminder: null          // у старых заметок нет напоминания
         }));
         localStorage.setItem('notes', JSON.stringify(notes));
     }
     
     const list = document.getElementById('notes-list');
-    if (list) {
-        if (notes.length === 0) {
-            list.innerHTML = '<li class="card" style="text-align: center; padding: 1rem;">Нет заметок</li>';
-            return;
+    if (!list) return;
+    
+    if (notes.length === 0) {
+        list.innerHTML = '<li class="card" style="text-align: center; padding: 1rem;">Нет заметок</li>';
+        return;
+    }
+    
+    // отображаем дополнительно информацию о напоминании
+    list.innerHTML = notes.map(note => {
+        let reminderInfo = '';
+        if (note.reminder) {
+            const date = new Date(note.reminder);
+            reminderInfo = `<br><small style="color: #e67e22;">🔔 Напоминание: ${date.toLocaleString()}</small>`;
         }
-        list.innerHTML = notes.map(note => `
+        return `
             <li class="card" style="margin-bottom: 0.5rem; padding: 0.5rem; display: flex; justify-content: space-between; align-items: center;">
-                <span>${escapeHtml(note.text)}</span>
+                <div>
+                    <span>${escapeHtml(note.text)}</span>
+                    ${reminderInfo}
+                </div>
                 <button class="delete-note" data-id="${note.id}" style="background: none; border: none; color: red; font-size: 1.2rem; cursor: pointer;">✖</button>
             </li>
-        `).join('');
-
-        // Назначаем обработчики на кнопки удаления
-        document.querySelectorAll('.delete-note').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const id = parseInt(btn.getAttribute('data-id'));
-                deleteNote(id);
-            });
+        `;
+    }).join('');
+    
+    // Обработчики удаления
+    document.querySelectorAll('.delete-note').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const id = parseInt(btn.getAttribute('data-id'));
+            deleteNote(id);
         });
-    } else {
-        console.warn('Элемент #notes-list не найден в DOM');
-    }
+    });
 }
-// Простая защита от XSS (экранирование HTML)
+
 function escapeHtml(str) {
-    return str.replace(/[&<>]/g, function(m) {
+    if (str == null) return '';
+    return String(str).replace(/[&<>]/g, function(m) {
         if (m === '&') return '&amp;';
         if (m === '<') return '&lt;';
         if (m === '>') return '&gt;';
@@ -83,17 +96,29 @@ function escapeHtml(str) {
     });
 }
 
-function addNote(text) {
+// универсальная функция добавления заметки (с опциональным напоминанием)
+function addNote(text, reminderTimestamp = null) {
     const notes = JSON.parse(localStorage.getItem('notes') || '[]');
     const newNote = {
         id: Date.now(),
-        text: text
+        text: text,
+        reminder: reminderTimestamp
     };
     notes.push(newNote);
     localStorage.setItem('notes', JSON.stringify(notes));
     loadNotes();
-    // Уведомляем сервер о новой заметке
-    socket.emit('newTask', newNote);
+    
+    // Отправляем событие на сервер
+    if (reminderTimestamp) {
+        socket.emit('newReminder', {
+            id: newNote.id,
+            text: text,
+            reminderTime: reminderTimestamp
+        });
+    } else {
+        // Обычная заметка — старое событие
+        socket.emit('newTask', newNote);
+    }
 }
 
 function deleteNote(id) {
@@ -101,38 +126,80 @@ function deleteNote(id) {
     notes = notes.filter(note => note.id !== id);
     localStorage.setItem('notes', JSON.stringify(notes));
     loadNotes();
-    // Уведомляем сервер об удалении заметки
     socket.emit('deleteTask', id);
 }
 
 function initNotes() {
+    // Элементы обычной формы
     const form = document.getElementById('note-form');
     const input = document.getElementById('note-input');
-    if (!form || !input) return;
-
-    form.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const text = input.value.trim();
-        if (text) {
-            addNote(text);
-            input.value = '';
-        }
-    });
+    
+    // элементы формы напоминания
+    const reminderForm = document.getElementById('reminder-form');
+    const reminderText = document.getElementById('reminder-text');
+    const reminderTime = document.getElementById('reminder-time');
+    
+    // Обработка обычной заметки
+    if (form && input) {
+        form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const text = input.value.trim();
+            if (text) {
+                addNote(text);
+                input.value = '';
+            }
+        });
+    }
+    
+    // обработка заметки с напоминанием
+    if (reminderForm && reminderText && reminderTime) {
+        reminderForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const text = reminderText.value.trim();
+            const datetime = reminderTime.value;
+            if (text && datetime) {
+                const timestamp = new Date(datetime).getTime();
+                if (timestamp > Date.now()) {
+                    addNote(text, timestamp);
+                    reminderText.value = '';
+                    reminderTime.value = '';
+                } else {
+                    alert('Дата напоминания должна быть в будущем');
+                }
+            }
+        });
+    }
+    
     loadNotes();
 }
 
-// ========== WebSocket: синхронизация с другими клиентами ==========
+// синхронизация с другими клиентами 
 socket.on('taskAdded', (task) => {
     console.log('Новая задача от другого клиента:', task);
     const notes = JSON.parse(localStorage.getItem('notes') || '[]');
-    // Проверяем, нет ли уже такой заметки (по id)
     if (!notes.some(n => n.id === task.id)) {
+        if (task.reminder === undefined) task.reminder = null;
         notes.push(task);
         localStorage.setItem('notes', JSON.stringify(notes));
         loadNotes();
     }
-    // Показываем всплывающее уведомление в интерфейсе
     showNotification(`Новая задача: ${task.text}`);
+});
+
+// обработка напоминания, пришедшего с сервера 
+socket.on('newReminder', (reminder) => {
+    console.log('Новое напоминание от другого клиента:', reminder);
+    const notes = JSON.parse(localStorage.getItem('notes') || '[]');
+    if (!notes.some(n => n.id === reminder.id)) {
+        notes.push({
+            id: reminder.id,
+            text: reminder.text,
+            reminder: reminder.reminderTime
+        });
+        localStorage.setItem('notes', JSON.stringify(notes));
+        loadNotes();
+    }
+    showNotification(`Напоминание установлено: ${reminder.text}`);
 });
 
 socket.on('taskDeleted', (taskId) => {
@@ -158,7 +225,7 @@ function showNotification(message) {
     setTimeout(() => notification.remove(), 3000);
 }
 
-// ========== Service Worker и Push-уведомления ==========
+// Service Worker и Push-уведомления  
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', async () => {
         try {
